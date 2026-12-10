@@ -2,7 +2,7 @@
 import numpy as np
 
 from ..utils import find_frontier_cells, cluster_frontier_cells, euclidian_distance, manhathan_distance, simple_clustering, a_star_cost, max_k, find_first_accessible
-from .common import return_home_or_finish
+from .common import return_home_or_finish, infos_delivery_points, wait_on_task_or_finish
 
 def action_selection(selfrobot):
     reshape_com_importance_for_action_selection(selfrobot, mode = selfrobot.com_importance_mode)
@@ -39,12 +39,15 @@ def action_selection(selfrobot):
     #barycentre de communications----------
     #liste de toutes les positions des robots
 
+    #only the active robots (not finishing, destroyed or lost, see get_active_robot_ids) are targeted and taken into account in the mean infotime
+    active_robots = selfrobot.get_active_robot_ids()
+    mean_infotime = np.mean([selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id].get(r, 0) for r in active_robots])
     robots_pos_list = [] #list of float xy position of all robots
-    for robot_id in selfrobot.belief_space["robot_informations"]:
-        if robot_id != selfrobot.robot_id and selfrobot.belief_space["robot_informations"][robot_id]["status"]!= "finishing":  # ComImportance : est ce que je ferais pas un truc spécifique aux robots?
+    for robot_id in active_robots:
+        if robot_id != selfrobot.robot_id and robot_id in selfrobot.belief_space["robot_informations"]:
             delta_com = selfrobot.env.step - selfrobot.belief_space["robot_informations"][robot_id]["step"]
             if selfrobot.communication_range*1.5/selfrobot.max_speed.x <= delta_com : #time = dist/speed
-                if delta_com > selfrobot.env.step - np.mean(list(selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id].values())):
+                if delta_com > selfrobot.env.step - mean_infotime:
                     robot_pos = (int(selfrobot.belief_space["robot_informations"][robot_id]["position"][0]), int(selfrobot.belief_space["robot_informations"][robot_id]["position"][1]))
                     if selfrobot.belief_space["occupancy_grid"][robot_pos] not in selfrobot.traversable_types:
                         robot_pos = find_first_accessible(selfrobot.belief_space["occupancy_grid"], robot_pos, selfrobot.traversable_types)
@@ -63,7 +66,9 @@ def action_selection(selfrobot):
     #--------------------------------------        
 
     if len(interest_points) == 0:
-        return_home_or_finish(selfrobot, set_finishing_status=True)
+        interest_points = infos_delivery_points(selfrobot) #nothing left to do : first deliver the unshared infos to the active robots
+    if len(interest_points) == 0:
+        wait_on_task_or_finish(selfrobot)
         return None
 
     for ip, utility in zip(interest_points, compute_utilities(selfrobot, interest_points)):
@@ -83,7 +88,7 @@ def action_selection(selfrobot):
         selfrobot.target = (int(selfrobot.action_to_perform["coordinates"][0]), int(selfrobot.action_to_perform["coordinates"][1]))
         selfrobot.last_plan_time = selfrobot.env.step
     else:
-        return_home_or_finish(selfrobot, set_finishing_status=True)
+        wait_on_task_or_finish(selfrobot)
 
 
 def kth_largest(sorted_desc, k):
@@ -94,7 +99,8 @@ def kth_largest(sorted_desc, k):
 def compute_utilities(selfrobot, interest_points):
     infos = selfrobot.belief_space["robot_informations"]
     grid = selfrobot.belief_space["occupancy_grid"]
-    others = [robot for robot in infos if robot != selfrobot.robot_id]
+    active = selfrobot.get_active_robot_ids()
+    others = [robot for robot in infos if robot != selfrobot.robot_id and robot in active] #a finishing, destroyed or lost robot is not counted as a potential helper
     single_robot = len(infos) <= 1
 
     origins = [(int(selfrobot.transform.x), int(selfrobot.transform.y))]
@@ -127,7 +133,7 @@ def compute_utilities(selfrobot, interest_points):
         if len(other_individual_values) >= ip["needed_robots"]:
             collective_sufficiency = float(max_k(other_individual_values, ip["needed_robots"]))
         elif len(other_individual_values) == ip["needed_robots"]-1:
-            collective_sufficiency = 1
+            collective_sufficiency = 1e-6
         else:
             collective_sufficiency = np.inf
 
@@ -192,11 +198,11 @@ def reshape_com_importance_for_action_selection(selfrobot, mode="default"):
     distance_treshold = selfrobot.communication_range 
 
     longest_infotime = 0
-    for robot in selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id]:
+    for robot in selfrobot.get_active_robot_ids(): #a finished, destroyed or lost robot does not share infos anymore, it would make the importance rise forever
         if robot == selfrobot.robot_id:
             continue
         else:
-            infotime = selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id][robot]
+            infotime = selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id].get(robot, 0)
             if selfrobot.env.step - infotime > longest_infotime:
                 longest_infotime = selfrobot.env.step - infotime
 

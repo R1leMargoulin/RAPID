@@ -3,7 +3,7 @@ import numpy as np
 from collections import Counter
 
 from ..utils import find_frontier_cells, cluster_frontier_cells, euclidian_distance, manhathan_distance, simple_clustering, a_star_cost, max_k, find_first_accessible
-from .common import return_home_or_finish
+from .common import return_home_or_finish, infos_delivery_points, wait_on_task_or_finish
 
 def alpha_adapt_action_selection(selfrobot):
     #reshape_com_importance_for_action_selection(selfrobot, mode = selfrobot.com_importance_mode)
@@ -43,14 +43,19 @@ def alpha_adapt_action_selection(selfrobot):
     #barycentre de communications----------
     #liste de toutes les positions des robots
 
+    #only the robots responsible for the last sync time (oldest infos, see get_last_sync_time) make the communication demand rise : the communication points are their last given positions
+    robot_infos = selfrobot.belief_space["robot_informations"]
+    sync_robots = [r for r in selfrobot.get_active_robot_ids() if r != selfrobot.robot_id and r in robot_infos]
+    oldest_step = min((robot_infos[r]["step"] for r in sync_robots), default=None)
+
     robots_pos_list = [] #list of float xy position of all robots
-    for robot_id in selfrobot.belief_space["robot_informations"]:
-        if robot_id != selfrobot.robot_id and selfrobot.belief_space["robot_informations"][robot_id]["status"]!= "finishing":  # ComImportance : est ce que je ferais pas un truc spécifique aux robots?
+    for robot_id in sync_robots:
+        if robot_infos[robot_id]["step"] == oldest_step:
             delta_com = selfrobot.env.step - selfrobot.belief_space["robot_informations"][robot_id]["step"]
             if selfrobot.communication_range*1.5/selfrobot.max_speed.x <= delta_com : #< 6 * ( np.max(selfrobot.belief_space["occupancy_grid"].shape)/selfrobot.max_speed.x ) : #time = dist/speed
             #if selfrobot.env.step - selfrobot.belief_space["robot_informations"][robot_id]["step"] < 6 * ( np.max(selfrobot.belief_space["occupancy_grid"].shape)/selfrobot.max_speed.x ) : #time = dist/speed
-                #if euclidian_distance((selfrobot.transform.x, selfrobot.transform.y) ,selfrobot.belief_space["robot_informations"][robot_id]["position"]) >=  selfrobot.competences["communication"]["distance_treshold"]:
-                if delta_com > selfrobot.env.step - np.mean(list(selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id].values())):
+                if euclidian_distance((selfrobot.transform.x, selfrobot.transform.y) ,selfrobot.belief_space["robot_informations"][robot_id]["position"]) >=  selfrobot.competences["communication"]["distance_treshold"]:
+                #if delta_com > selfrobot.env.step - np.mean(list(selfrobot.belief_space["last_infos_matrix"][selfrobot.robot_id].values())):
                     # midpose = ((selfrobot.belief_space["robot_informations"][robot_id]["position"][0]+selfrobot.last_given_position[0])/2, (selfrobot.belief_space["robot_informations"][robot_id]["position"][1]+selfrobot.last_given_position[1])/2)
                     robot_pos = (int(selfrobot.belief_space["robot_informations"][robot_id]["position"][0]), int(selfrobot.belief_space["robot_informations"][robot_id]["position"][1]))
                     if selfrobot.belief_space["occupancy_grid"][robot_pos] not in selfrobot.traversable_types:
@@ -67,9 +72,11 @@ def alpha_adapt_action_selection(selfrobot):
         interest_points.append({"type":"communication","coordinates":cc, "needed_robots":1})#adding those clusters in the communication points
         #TODO MultiRobotTask : try different values of needed robots
 
-    if len(interest_points) == 0 and np.max(selfrobot.belief_space["O_discovery"]) < selfrobot.get_last_sync_time():
-                return_home_or_finish(selfrobot, set_finishing_status=True)
-                return None
+    if len(interest_points) == 0:
+        interest_points = infos_delivery_points(selfrobot) #nothing left to do : first deliver the unshared infos to the active robots
+    if len(interest_points) == 0:
+        wait_on_task_or_finish(selfrobot)
+        return None
 
     #--------------------------------------        
 
@@ -126,7 +133,7 @@ def alpha_adapt_action_selection(selfrobot):
 
 
     else:
-        return_home_or_finish(selfrobot, set_finishing_status=True)
+        wait_on_task_or_finish(selfrobot)
 
     # print(f"step {selfrobot.env.step} robot {selfrobot.robot_id} at position ({int(selfrobot.transform.x)},{int(selfrobot.transform.y)}) performing {selfrobot.action_to_perform}")
     # print(selfrobot.competences)
@@ -140,7 +147,8 @@ def kth_largest(sorted_desc, k):
 def compute_utilities(selfrobot, interest_points):
     infos = selfrobot.belief_space["robot_informations"]
     grid = selfrobot.belief_space["occupancy_grid"]
-    others = [robot for robot in infos if robot != selfrobot.robot_id]
+    active = selfrobot.get_active_robot_ids()
+    others = [robot for robot in infos if robot != selfrobot.robot_id and robot in active] #a finishing, destroyed or lost robot is not counted as a potential helper
     single_robot = len(infos) <= 1
 
     origins = [(int(selfrobot.transform.x), int(selfrobot.transform.y))]
@@ -275,8 +283,9 @@ def importances_reallocation(selfrobot):
 
 def get_task_satisfaction(selfrobot, type):
     if type == "exploration":
-        occ_grid = selfrobot.belief_space["occupancy_grid"]
-        satisf =   (np.count_nonzero(occ_grid != -1)/occ_grid.size) #conf * %explore connu dans [0,1] | self_confidence *
+        # occ_grid = selfrobot.belief_space["occupancy_grid"]
+        # satisf =   (np.count_nonzero(occ_grid != -1)/occ_grid.size) #conf * %explore connu dans [0,1] | self_confidence *
+        satisf = 0.5
 
     elif type == "communication":
 
@@ -315,13 +324,18 @@ def get_task_satisfaction(selfrobot, type):
                     if selfrobot.belief_space["artifacts"][art]["discovery_time"] >= last_sync_time:
                         new_art += 1
 
+            est_visited_width = 4*np.sqrt(common)
+            time_to_visit_common = est_visited_width/selfrobot.max_speed.x
 
             apport_com = np.max([new_infos /max(common, 1), new_art/max(undone_art, 1)]) #if (common > 0 or undone_art>0) else 1e-6
 
-
+            
             #satisf = 1 - float((selfrobot.env.step - min_infotime)/selfrobot.env.step)
-            satisf = np.clip(((selfrobot.env.step - delta_sync)/selfrobot.env.step) / apport_com, 0, 0.99999999)   #if apport_com > 0 else 0.99999998
+            satisf = np.clip(((time_to_visit_common - delta_sync)/time_to_visit_common) / apport_com, 0, 0.99999999)   #if apport_com > 0 else 0.99999998
             #satisf = ((selfrobot.env.step - delta_sync)/selfrobot.env.step) / apport_com if apport_com > 0 else 0.99999998
+            # print(f"robot{selfrobot.robot_id} : common : {common} ||| satisfaction com{satisf} |||| apport com {apport_com}")
+            # print(f"robot{selfrobot.robot_id} : time_to_visit_common : {time_to_visit_common} ||| delta_sync com{delta_sync} |||| rresult {((time_to_visit_common - delta_sync)/time_to_visit_common)}")
+
         else:
             satisf = 1
 
@@ -331,7 +345,7 @@ def get_task_satisfaction(selfrobot, type):
         total = sum(counter.values())
         nb_done = counter["done"]
         if total - nb_done > 0:
-            satisf = 1e-6
+            satisf = 0
         else:
             satisf = 1 - (1e-6)
 

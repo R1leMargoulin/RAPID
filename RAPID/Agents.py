@@ -10,7 +10,7 @@ from .grid_variables import (ENV_CELL_TYPES, ENV_CELL_TYPE_NAMES, BLOCKING_SENSO
                              OG_WALL_GROUP_NAME, OG_HIGH_WALL_GROUP_NAME, OG_SAND_GROUP_NAME,
                              OG_WATER_GROUP_NAME, OG_GRASS_GROUP_NAME)
 from .behaviors import action_selection, local_frontier, rendezvous, minpos, nearest_frontier, random_wiggle, alpha_adapt_action_selection
-from .behaviors.common import return_home_or_finish
+from .behaviors.common import return_home_or_finish, wait_on_task_or_finish
 
 
 import numpy as np
@@ -197,6 +197,9 @@ class Robot(Sprite):
         if robot_id is None:
             return min(matrix[j].get(o, 0) for j in active for o in active)
         return min(matrix[j].get(robot_id, 0) for j in active)
+        # if robot_id is None :
+        #     return min(self.belief_space["robot_informations"][j]["step"] for j in active)
+        # return self.belief_space["robot_informations"][robot_id]["step"]
 
     def get_active_robot_ids(self):
         """Ids of the robots of the local last_infos_matrix still taking part in the synchronization (self included) : the ones known as finishing or destroyed are left out."""
@@ -216,9 +219,10 @@ class Robot(Sprite):
 
     @staticmethod
     def _align_exchanged_rows(matrix, a, b):
-        """After a pairwise exchange, a and b know the same infos : their rows of the last_infos_matrix are set to their element-wise max."""
-        for o in matrix[a].keys() | matrix[b].keys():
-            matrix[a][o] = matrix[b][o] = max(matrix[a].get(o, 0), matrix[b].get(o, 0))
+        """After a pairwise exchange, a and b know the same infos : their rows AND columns of the last_infos_matrix are set to the max of M[a][o], M[b][o], M[o][a], M[o][b], so that the matrix stays symmetric."""
+        for o in matrix:
+            value = max(matrix[a].get(o, 0), matrix[b].get(o, 0), matrix[o].get(a, 0), matrix[o].get(b, 0))
+            matrix[a][o] = matrix[b][o] = matrix[o][a] = matrix[o][b] = value
 
     def update(self):
         """
@@ -240,7 +244,7 @@ class Robot(Sprite):
             if self.status != "finishing":
                 self.behave() #in order to determine what to do.
             else:
-                return_home_or_finish(self, set_finishing_status=True)
+                wait_on_task_or_finish(self) #a finishing robot that learnt about an undone task on its way home goes back to it
             if not self.imdone and self.target is not None:
                 self.path_to_target = a_star_search(self.belief_space["occupancy_grid"], (int(self.transform.x),int(self.transform.y)), (self.target[0], self.target[1]), traversable_types=self.traversable_types) #from utils : A* Path calculation
                 if self.path_to_target != None:
@@ -512,8 +516,7 @@ class Robot(Sprite):
                 matrix[robot_id] = {other: 0 for other in matrix} | {robot_id: 0}
                 for other in matrix:
                     matrix[other].setdefault(robot_id, 0)
-            matrix[self.robot_id][robot_id] = infos["step"]
-            matrix[robot_id][self.robot_id] = self.env.step
+            matrix[self.robot_id][robot_id] = matrix[robot_id][self.robot_id] = infos["step"] #symmetric : last info shared between self and robot_id through the blackboard
 
     def _belief_message(self):
         """Copy of the part of the belief space read by recieve_belief (the occupancy grid and discovery layers are not copied, the receiver builds new ones)."""
@@ -547,32 +550,33 @@ class Robot(Sprite):
         self.belief_space["O_discovery"], self.belief_space["O_finder"] = self._merge_discovery_layers(self.belief_space["O_discovery"], self.belief_space["O_finder"], sender_belief_space["O_discovery"], sender_belief_space["O_finder"])
 
 
-        for robot_infos in sender_belief_space["robot_informations"]: #robot positions update based on the newest timestamp
-            if not (robot_infos in self.belief_space["robot_informations"]):
-                self.belief_space["robot_informations"].update({robot_infos: sender_belief_space["robot_informations"][robot_infos]})
-
-                #update in infos matrix as well
-                self.belief_space["last_infos_matrix"][self.robot_id].update({robot_infos : self.belief_space["robot_informations"][robot_infos]["step"]}) #test
-
-
-            elif sender_belief_space["robot_informations"][robot_infos]["step"] > self.belief_space["robot_informations"][robot_infos]["step"]:
-                self.belief_space["robot_informations"].update({robot_infos: sender_belief_space["robot_informations"][robot_infos]})
-
-                #update in infos matrix as well
-                self.belief_space["last_infos_matrix"][self.robot_id].update({robot_infos : self.belief_space["robot_informations"][robot_infos]["step"]}) #test
-        #ROBOTS INFOS-----------------------------------------------------------
-
-
-
-        # LAST COM MATRIX----------------------------------------------------
-        for agent in set(list(self.belief_space["last_infos_matrix"].keys()) + list(sender_belief_space["last_infos_matrix"].keys())): #boucle de verif s'il y a les memes agents
+        #new agents are added to the infos matrix BEFORE the robot infos update, otherwise their column reset to 0 would erase the steps written below
+        for agent in self.belief_space["last_infos_matrix"].keys() | sender_belief_space["last_infos_matrix"].keys() | sender_belief_space["robot_informations"].keys(): #boucle de verif s'il y a les memes agents
             if not(agent in  self.belief_space["last_infos_matrix"]):
                 newrobot = {agent:0}
                 for r in self.belief_space["last_infos_matrix"]:
                     newrobot.update({r:0}) #on considere qu'ils n'ont jamais communique, donc on met la step 0 par defaut avec tous les agents
                     self.belief_space["last_infos_matrix"][r].update({agent:0}) #pour la symetrie
                 self.belief_space["last_infos_matrix"].update({agent : newrobot})
-            
+
+        for robot_infos in sender_belief_space["robot_informations"]: #robot positions update based on the newest timestamp
+            if not (robot_infos in self.belief_space["robot_informations"]):
+                self.belief_space["robot_informations"].update({robot_infos: sender_belief_space["robot_informations"][robot_infos]})
+
+                #update in infos matrix as well
+                self.belief_space["last_infos_matrix"][self.robot_id][robot_infos] = self.belief_space["last_infos_matrix"][robot_infos][self.robot_id] = self.belief_space["robot_informations"][robot_infos]["step"] #symmetric
+
+
+            elif sender_belief_space["robot_informations"][robot_infos]["step"] > self.belief_space["robot_informations"][robot_infos]["step"]:
+                self.belief_space["robot_informations"].update({robot_infos: sender_belief_space["robot_informations"][robot_infos]})
+
+                #update in infos matrix as well
+                self.belief_space["last_infos_matrix"][self.robot_id][robot_infos] = self.belief_space["last_infos_matrix"][robot_infos][self.robot_id] = self.belief_space["robot_informations"][robot_infos]["step"] #symmetric
+        #ROBOTS INFOS-----------------------------------------------------------
+
+
+
+        # LAST COM MATRIX----------------------------------------------------
         # maj des coms du sender et reciever dans la matrice
         self.belief_space["last_infos_matrix"][sender_belief_space["self_id"]].update({self.robot_id : self.env.step})
         self.belief_space["last_infos_matrix"][self.robot_id].update({sender_belief_space["self_id"] : self.env.step})
@@ -689,6 +693,8 @@ class Robot(Sprite):
                     self.belief_space["artifacts"][self.action_to_perform["id"]]["step"] = self.env.step + 1
                     self.action_to_perform = None
                     self.belief_transfer()
+                elif self.env.step - self.last_plan_time > self.delta_replan: #still waiting for the other robots : replan from time to time, a robot waiting alone would never replan otherwise (no new communication)
+                    self.action_to_perform = None
                 return None
             #si on ne voit pas l'artefact une fois sur place
             if euclidian_distance((int(self.belief_space["artifacts"][self.action_to_perform["id"]]["coordinates"][0]), int(self.belief_space["artifacts"][self.action_to_perform["id"]]["coordinates"][1])), (int(self.transform.x), int(self.transform.y))) <= self.vision_range:
