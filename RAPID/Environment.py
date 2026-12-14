@@ -620,9 +620,9 @@ class MultiRobotTasksEnvironment(FogEnvironment):
         """
         super().__init__(render, width, height, background_color, caption, env_image, full_knowledge, robot_block, limit_of_steps, scaling_factor, communication_mode=communication_mode, communication_reliability=communication_reliability, end_at_goal=end_at_full_clear, save_img_steps=save_img_steps, verbose=verbose, display_dashboard=display_dashboard, dashboard_mode=dashboard_mode, dashboard_period=dashboard_period)
 
-    def add_artifact(self, coords, needed_robots=2):
-        self._add_artifact(self.MultiRobotArtifact, "multi", "multi_robot_task", coords, needed_robots=needed_robots)
+    def add_artifact(self, type, coords, needed_robots=2):
+        self._add_artifact(self.MultiRobotArtifact, type, type, coords, needed_robots=needed_robots)
 
-    def add_agent(self, agent):
-        agent.shape_competence("multi_robot_task", 1.0, 1.5) #adding default mine competence values
-        return super().add_agent(agent)
+    # def add_agent(self, agent):
+    #     agent.shape_competence("multi_robot_task", 1.0, 1.5) #adding default mine competence values
+    #     return super().add_agent(agent)
